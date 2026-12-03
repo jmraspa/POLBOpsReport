@@ -6,7 +6,6 @@ on:
     # 02:00 UTC is 6 PM during Pacific Standard Time.
     - cron: "0 1,2 * * *"
 
-  # Enables the Run workflow button in GitHub Actions.
   workflow_dispatch:
 
 permissions:
@@ -60,18 +59,28 @@ jobs:
           OUTPUT_FILE: data/cargonav_daily.csv
         run: python cargonav_extract.py
 
+      - name: Verify CSV was created
+        if: steps.timezone_gate.outputs.should_run == 'true'
+        run: |
+          test -f data/cargonav_daily.csv
+          echo "CSV file details:"
+          ls -lh data/cargonav_daily.csv
+          echo "CSV row count:"
+          wc -l data/cargonav_daily.csv
+
       - name: Commit changed CSV
         if: steps.timezone_gate.outputs.should_run == 'true'
         run: |
-          if git diff --quiet -- data/cargonav_daily.csv; then
-            echo "No data changes to commit."
-            exit 0
-          fi
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add data/cargonav_daily.csv
+
+          if git diff --cached --quiet; then
+            echo "No data changes to commit."
+            exit 0
+          fi
+
           git commit -m "data: update CargoNav daily extract"
           git push
 
@@ -81,4 +90,5 @@ jobs:
         with:
           name: cargonav-daily-${{ github.run_id }}
           path: data/cargonav_daily.csv
+          if-no-files-found: error
           retention-days: 30
