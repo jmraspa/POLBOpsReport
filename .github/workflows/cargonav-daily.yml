@@ -5,22 +5,24 @@ on:
     # 01:00 UTC is 6 PM during Pacific Daylight Time.
     # 02:00 UTC is 6 PM during Pacific Standard Time.
     - cron: "0 1,2 * * *"
+
+  # Enables the Run workflow button in GitHub Actions.
   workflow_dispatch:
 
-permission*:
+permissions:
   contents: write
 
 concurrency:
-* group: cargonav-daily-extraction
-* cancel-in-progress: false
+  group: cargonav-daily-extraction
+  cancel-in-progress: false
 
 jobs:
-* extract:
-    runs-on: ubuntu-late*t
+  extract:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    ste*s:
-      - name: Check Los Angeles*local time
+    steps:
+      - name: Check Los Angeles local time
         id: timezone_gate
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -29,10 +31,10 @@ jobs:
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$local_hour" = "18" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "Continuing at 6 PM Los Angeles time."
+            echo "Continuing with extraction."
           else
             echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping because the current Los Angeles hour is $local_hour."
+            echo "Skipping scheduled run because the Los Angeles hour is $local_hour."
           fi
 
       - name: Check out repository
