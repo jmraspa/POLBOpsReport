@@ -2,53 +2,79 @@ name: CargoNav daily extraction
 
 on:
   schedule:
-    # GitHub cron is UTC. 02:00 UTC = 6:00 PM Pacific Standard Time.
-    # During Pacific Daylight Time this runs at 7:00 PM local time.
-    - cron: "0 2 * * *"
+    # 01:00 UTC is 6 PM during Pacific Daylight Time.
+    # 02:00 UTC is 6 PM during Pacific Standard Time.
+    - cron: "0 1,2 * * *"
   workflow_dispatch:
 
-permissions:
+permission*:
   contents: write
 
 concurrency:
-  group: cargonav-daily-extraction
-  cancel-in-progress: false
+* group: cargonav-daily-extraction
+* cancel-in-progress: false
 
 jobs:
-  extract:
-    runs-on: ubuntu-latest
+* extract:
+    runs-on: ubuntu-late*t
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
+
+    ste*s:
+      - name: Check Los Angeles*local time
+        id: timezone_gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          local_hour=$(TZ=America/Los_Angeles date +%H)
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$local_hour" = "18" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Continuing at 6 PM Los Angeles time."
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping because the current Los Angeles hour is $local_hour."
+          fi
+
+      - name: Check out repository
+        if: steps.timezone_gate.outputs.should_run == 'true'
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        if: steps.timezone_gate.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install dependencies
+        if: steps.timezone_gate.outputs.should_run == 'true'
         run: pip install -r requirements.txt
 
       - name: Extract and deduplicate CargoNav data
+        if: steps.timezone_gate.outputs.should_run == 'true'
         env:
           OUTPUT_FILE: data/cargonav_daily.csv
         run: python cargonav_extract.py
 
       - name: Commit changed CSV
+        if: steps.timezone_gate.outputs.should_run == 'true'
         run: |
           if git diff --quiet -- data/cargonav_daily.csv; then
             echo "No data changes to commit."
             exit 0
           fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add data/cargonav_daily.csv
           git commit -m "data: update CargoNav daily extract"
           git push
 
       - name: Upload run artifact
+        if: steps.timezone_gate.outputs.should_run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: cargonav-daily-${{ github.run_id }}
