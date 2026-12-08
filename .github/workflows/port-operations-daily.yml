@@ -1,0 +1,146 @@
+name: Port operations daily extraction
+
+on:
+  schedule:
+    # GitHub Actions cron uses UTC. 02:00 UTC is 6:00 PM Pacific Standard Time.
+    # During Pacific Daylight Time, this fixed schedule runs at 7:00 PM local time.
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Extract and validate without updating the CSV"
+        required: false
+        type: boolean
+        default: false
+      sources:
+        description: "Comma-separated extractors: cargonav,pola_signal"
+        required: false
+        type: string
+        default: "cargonav,pola_signal"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: port-operations-daily-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install --requirement requirements.txt
+
+      - name: Compile project files
+        run: |
+          python -m py_compile \
+            common_schema.py \
+            cargonav_extract.py \
+            pola_signal_extract.py \
+            run_all_extractors.py
+
+      - name: Extract, validate, and update combined dataset
+        env:
+          OUTPUT_FILE: data/port_operations_daily.csv
+          ENABLED_EXTRACTORS: ${{ github.event_name == 'workflow_dispatch' && inputs.sources || 'cargonav,pola_signal' }}
+          MANUAL_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          HTTP_TIMEOUT_SECONDS: "45"
+          HTTP_MAX_RETRIES: "3"
+        shell: bash
+        run: |
+          args=(
+            --output "$OUTPUT_FILE"
+            --sources "$ENABLED_EXTRACTORS"
+          )
+
+          if [ "$MANUAL_DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+
+          python run_all_extractors.py "${args[@]}"
+
+      - name: Verify combined CSV
+        if: >-
+          !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        shell: bash
+        run: |
+          test -s data/port_operations_daily.csv
+
+          python - <<'PY'
+          import csv
+          from collections import Counter
+          from pathlib import Path
+
+          path = Path("data/port_operations_daily.csv")
+          with path.open(encoding="utf-8-sig", newline="") as handle:
+              rows = list(csv.DictReader(handle))
+
+          if not rows:
+              raise SystemExit("Combined CSV contains no data rows")
+
+          keys = [row["record_key"] for row in rows]
+          if len(keys) != len(set(keys)):
+              raise SystemExit("Combined CSV contains duplicate record_key values")
+
+          required_sources = {
+              ("USLGB", "CargoNav"),
+              ("USLAX", "Port Optimizer Signal"),
+          }
+          observed_sources = {(row["port_code"], row["source_system"]) for row in rows}
+          missing = required_sources - observed_sources
+          if missing:
+              raise SystemExit(f"Combined CSV is missing required sources: {sorted(missing)}")
+
+          counts = Counter((row["port_code"], row["source_system"]) for row in rows)
+          print(f"CSV rows: {len(rows):,}")
+          print(f"CSV size: {path.stat().st_size:,} bytes")
+          for source, count in sorted(counts.items()):
+              print(f"{source[0]} / {source[1]}: {count:,} rows")
+          PY
+
+      - name: Commit changed combined CSV
+        if: >-
+          !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add data/port_operations_daily.csv
+
+          if git diff --cached --quiet; then
+            echo "No data changes to commit."
+            exit 0
+          fi
+
+          git commit -m "data: update combined port operations dataset"
+
+          # A person may have pushed while this run was extracting. Rebase the
+          # bot commit onto the current branch before pushing.
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Upload combined CSV artifact
+        if: >-
+          always() &&
+          !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: port-operations-daily-${{ github.run_id }}
+          path: data/port_operations_daily.csv
+          if-no-files-found: error
+          retention-days: 30
